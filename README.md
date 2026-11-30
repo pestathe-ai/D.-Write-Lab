@@ -5,6 +5,16 @@
 L'app si apre sempre su una pagina bianca: butti giù l'idea, poi con un tocco su **Azioni**
 la copi, la condividi, la mandi per email o WhatsApp, la trasformi o la fai lavorare all'AI.
 
+## Novità v0.2
+
+- **Dettatura continua** 🎤: tocca il microfono nella barra in basso e parla, il testo compare
+  nella bozza mentre parli, nel punto del cursore. Non si ferma alle pause: si chiude quando
+  premi stop (o dopo circa un minuto di silenzio).
+  - comandi vocali: «a capo» e «nuovo paragrafo»
+  - maiuscola automatica a inizio frase e spazi sistemati
+  - Annulla riporta il testo a com'era prima di dettare
+  - usa il riconoscimento vocale di Android: gratis, senza chiavi; offline se hai scaricato la lingua italiana
+
 ## Funzioni (v0.1)
 
 - **Pagina pronta all'apertura**, salvataggio automatico; dopo 2 minuti di assenza riapre su una bozza nuova
@@ -36,6 +46,8 @@ l'installazione da questa fonte.
 - Il ripristino backup funziona incollando il contenuto del file JSON
 - Non riceve ancora testo condiviso da altre app (in programma)
 - Nessuna sincronizzazione tra dispositivi
+- Dettatura: su alcuni telefoni Android emette un piccolo "bip" ogni volta che riprende ad ascoltare
+  dopo una pausa; l'audio non viene salvato
 
 ## Sviluppo
 

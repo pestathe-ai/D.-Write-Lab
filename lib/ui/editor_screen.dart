@@ -3,10 +3,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../data/store.dart';
+import '../logic/dictation.dart';
 import '../models/action_def.dart';
 import '../models/draft.dart';
 import 'action_runner.dart';
 import 'actions_sheet.dart';
+import 'dictation_controller.dart';
 import 'drafts_list_screen.dart';
 import 'settings_screen.dart';
 import 'tags_sheet.dart';
@@ -30,11 +32,22 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   final List<String> _redo = [];
   DateTime _lastSnapshot = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime? _pausedAt;
+  late final DictationController _dictation;
+  DictationInserter? _ins;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _dictation = DictationController(
+      onWords: _onDictatedWords,
+      onStopped: (msg) {
+        _ins = null;
+        if (!mounted) return;
+        setState(() {});
+        if (msg != null) _snack(msg);
+      },
+    )..onSegmentEnd = () => _ins?.commit();
     draft = _initialDraft();
     _controller.text = draft.text;
     _controller.addListener(_onTextChanged);
@@ -52,6 +65,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _dictation.dispose();
     _controller.dispose();
     _focus.dispose();
     super.dispose();
@@ -59,6 +73,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) unawaited(_dictation.stop());
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
       _pausedAt ??= DateTime.now();
       unawaited(store.flush());
@@ -75,6 +90,11 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   void _onTextChanged() {
     final t = _controller.text;
     if (t == draft.text) return;
+    // Se scrivi a mano durante la dettatura, si riparte dal tuo cursore.
+    if (_ins != null && t != _ins!.text) {
+      final sel = _controller.selection;
+      _ins = DictationInserter(t, sel.isValid ? sel.end : t.length);
+    }
     final now = DateTime.now();
     if (now.difference(_lastSnapshot) > const Duration(seconds: 2)) {
       _pushUndo(draft.text);
@@ -122,7 +142,35 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     setState(() {});
   }
 
+  Future<void> _toggleDictation() async {
+    if (_dictation.active) {
+      await _dictation.stop();
+      return;
+    }
+    final sel = _controller.selection;
+    final text = _controller.text;
+    _pushUndo(text);
+    _lastSnapshot = DateTime.now();
+    _ins = DictationInserter(text, sel.isValid ? sel.end : text.length);
+    setState(() {});
+    await _dictation.start();
+    if (mounted) setState(() {});
+  }
+
+  void _onDictatedWords(String words, bool isFinal) {
+    final ins = _ins;
+    if (ins == null || !mounted) return;
+    final t = ins.apply(words, isFinal: isFinal);
+    // Niente punti di annullamento per ogni parola: c'è già quello iniziale.
+    _lastSnapshot = DateTime.now();
+    _controller.value = TextEditingValue(
+      text: t,
+      selection: TextSelection.collapsed(offset: ins.cursor),
+    );
+  }
+
   void _open(Draft d) {
+    if (_dictation.active) unawaited(_dictation.stop());
     // Una bozza vuota lasciata indietro non serve a nessuno.
     if (draft.isEmpty && draft.id != d.id) store.drafts.remove(draft);
     _controller.removeListener(_onTextChanged);
@@ -324,8 +372,15 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
                 ),
               ),
             ),
+            ListenableBuilder(
+              listenable: _dictation,
+              builder: (context, _) =>
+                  _dictation.active ? _ListeningBanner(level: _dictation.level, onStop: _toggleDictation) : const SizedBox.shrink(),
+            ),
             _BottomBar(
               onActions: _openActions,
+              dictating: _dictation.active,
+              onMic: _toggleDictation,
               onArchive: draft.isEmpty ? null : () => _moveAndNext(DraftFolder.archive, 'Archiviata'),
               onTrash: draft.isEmpty ? null : () => _moveAndNext(DraftFolder.trash, 'Spostata nel cestino'),
               onNew: _newDraft,
@@ -340,12 +395,16 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
 class _BottomBar extends StatelessWidget {
   const _BottomBar({
     required this.onActions,
+    required this.dictating,
+    required this.onMic,
     required this.onArchive,
     required this.onTrash,
     required this.onNew,
   });
 
   final VoidCallback onActions;
+  final bool dictating;
+  final VoidCallback onMic;
   final VoidCallback? onArchive;
   final VoidCallback? onTrash;
   final VoidCallback onNew;
@@ -367,6 +426,14 @@ class _BottomBar extends StatelessWidget {
           ),
           IconButton(tooltip: 'Archivia', onPressed: onArchive, icon: const Icon(Icons.archive_outlined)),
           IconButton(tooltip: 'Cestina', onPressed: onTrash, icon: const Icon(Icons.delete_outline)),
+          dictating
+              ? IconButton.filled(
+                  tooltip: 'Ferma dettatura',
+                  style: IconButton.styleFrom(backgroundColor: Colors.red.shade600),
+                  onPressed: onMic,
+                  icon: const Icon(Icons.stop_rounded),
+                )
+              : IconButton(tooltip: 'Detta', onPressed: onMic, icon: const Icon(Icons.mic_none_rounded)),
           const Spacer(),
           Flexible(
             child: Text(
@@ -386,6 +453,58 @@ class _BottomBar extends StatelessWidget {
             icon: const Icon(Icons.add),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Striscia "In ascolto…" con un indicatore che segue la voce.
+class _ListeningBanner extends StatelessWidget {
+  const _ListeningBanner({required this.level, required this.onStop});
+  final double level;
+  final VoidCallback onStop;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    // Android dà circa -2…10 dB: lo porto su 0…1.
+    final v = ((level + 2) / 12).clamp(0.0, 1.0);
+    return Material(
+      color: scheme.primaryContainer,
+      child: InkWell(
+        onTap: onStop,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 28,
+                height: 28,
+                child: Center(
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 120),
+                    width: 12 + 16 * v,
+                    height: 12 + 16 * v,
+                    decoration: BoxDecoration(
+                      color: Colors.red.shade600.withValues(alpha: 0.35 + 0.65 * v),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  'In ascolto… di\' «a capo» o «nuovo paragrafo»',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: scheme.onPrimaryContainer),
+                ),
+              ),
+              Text('Tocca per fermare', style: TextStyle(fontSize: 12, color: scheme.onPrimaryContainer.withValues(alpha: 0.7))),
+            ],
+          ),
+        ),
       ),
     );
   }

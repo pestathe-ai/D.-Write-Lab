@@ -1,7 +1,7 @@
 name: d_write_lab
 description: "D. Write Lab – scrivi subito, poi decidi dove mandare il testo. Un'app Dom Studio."
 publish_to: 'none'
-version: 0.1.0+1
+version: 0.2.0+2
 
 environment:
   sdk: ^3.10.0
@@ -13,6 +13,7 @@ dependencies:
   share_plus: ^13.3.1
   url_launcher: ^6.3.3
   http: ^1.6.0
+  speech_to_text: ^7.5.0
 
 dev_dependencies:
   flutter_test:
